@@ -619,8 +619,8 @@ function TopNav({ page, setPage }) {
             <div className="absolute left-0 top-full pt-1">
               <div className="w-60 rounded-lg border border-zinc-200 bg-white p-1 text-zinc-800 shadow-xl">
                 {items.map(([k, l]) => (
-                  <button key={k} type="button" disabled={k === "rozvozy"} onClick={() => { setPage(k); setOpen(false); }}
-                    className={cx("flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13px]", page === k ? "bg-zinc-100 font-semibold" : "hover:bg-zinc-50", k === "rozvozy" && "text-zinc-400")}>
+                  <button key={k} type="button" onClick={() => { if (k === "rozvozy") { window.location.href = "planovani/"; return; } setPage(k); setOpen(false); }}
+                    className={cx("flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-[13px]", page === k ? "bg-zinc-100 font-semibold" : "hover:bg-zinc-50")}>
                     {l}{page === k && <Icon name="check" size={14} />}
                   </button>
                 ))}
