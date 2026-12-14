@@ -1021,8 +1021,15 @@ function sortCars(list, sort) {
   else if (sort === "lic") a.sort((x, y) => LICS.indexOf(y.v.reqLic) - LICS.indexOf(x.v.reqLic) || x.v.spz.localeCompare(y.v.spz));
   else if (sort === "type") a.sort((x, y) => VTYPES.indexOf(x.v.type) - VTYPES.indexOf(y.v.type) || x.v.spz.localeCompare(y.v.spz));
   else a.sort((x, y) => (x.v.country === y.v.country ? x.v.spz.localeCompare(y.v.spz) : x.v.country === "CZ" ? -1 : 1));
-  return a;
+  // Nedostupná auta vždy na konec (pod čáru), pořadí uvnitř skupin zůstává.
+  return a.filter((c) => c.cat !== "out").concat(a.filter((c) => c.cat === "out"));
 }
+const OutDivider = ({ n, table }) => {
+  const inner = <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500"><Icon name="lock" size={13} /> Nedostupná vozidla <span className="font-normal">{n}</span></div>;
+  return table
+    ? <tr className="border-t-2 border-zinc-300 bg-zinc-50"><td colSpan={6} className="px-3 py-1.5">{inner}</td></tr>
+    : <div className="flex items-center gap-3 pt-3"><div className="shrink-0">{inner}</div><div className="h-px flex-1 bg-zinc-300" /></div>;
+};
 
 function CrewTable({ dd, cars, depot, S, day, onSetCrew, onToggleManual, onOpen, onNew, flash, emptyHint }) {
   const [picker, setPicker] = useState("");
@@ -1037,8 +1044,10 @@ function CrewTable({ dd, cars, depot, S, day, onSetCrew, onToggleManual, onOpen,
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100">
-          {cars.map((c) => (
-            <tr key={c.v.spz} id={"row-" + c.v.spz} className={cx("align-middle transition-colors", flash === c.v.spz ? "bg-brand-soft" : c.cat === "out" ? "bg-zinc-50/80" : "hover:bg-zinc-50/60")}>
+          {cars.map((c, i) => (
+            <React.Fragment key={c.v.spz}>
+            {c.cat === "out" && (i === 0 || cars[i - 1].cat !== "out") && <OutDivider table n={cars.filter((x) => x.cat === "out").length} />}
+            <tr id={"row-" + c.v.spz} className={cx("align-middle transition-colors", flash === c.v.spz ? "bg-brand-soft" : c.cat === "out" ? "bg-zinc-50/80" : "hover:bg-zinc-50/60")}>
               <td className="px-3 py-2"><Plate spz={c.v.spz} country={c.v.country} onClick={() => onOpen(c.v)} /></td>
               <td className="px-3 py-2">
                 <div className="truncate text-[13px] font-medium text-zinc-900">{c.v.type}</div>
@@ -1058,6 +1067,7 @@ function CrewTable({ dd, cars, depot, S, day, onSetCrew, onToggleManual, onOpen,
                 </div>
               </td>
             </tr>
+            </React.Fragment>
           ))}
           {!cars.length && <tr><td colSpan={6} className="px-3 py-8 text-center text-[13px] text-zinc-500">{emptyHint || "Žádné vozidlo neodpovídá hledání nebo filtrům."}</td></tr>}
         </tbody>
@@ -1958,7 +1968,7 @@ function App() {
                 {{ avail: "Vozidla k dispozici", out: "Nedostupná vozidla", nodriver: "Auta bez řidiče", ppl: "Lidé k dispozici", leave: "Dovolená a volno", sick: "Nemoc" }[quick]} <Icon name="close" size={12} /></button>}
               {tab === "crew" ? (
                 <div className="space-y-2">
-                  {carRows.map((c) => <MobileCarCard key={c.v.spz} c={c} dd={dd} depot={depot} S={S} day={day} picker={mPicker} setPicker={setMPicker} onSetCrew={setCrew} onToggleManual={toggleManual} onOpen={setDetail} onNew={openNew} flash={flash} />)}
+                  {carRows.map((c, i) => <React.Fragment key={c.v.spz}>{c.cat === "out" && (i === 0 || carRows[i - 1].cat !== "out") && <OutDivider n={carRows.filter((x) => x.cat === "out").length} />}<MobileCarCard c={c} dd={dd} depot={depot} S={S} day={day} picker={mPicker} setPicker={setMPicker} onSetCrew={setCrew} onToggleManual={toggleManual} onOpen={setDetail} onNew={openNew} flash={flash} /></React.Fragment>)}
                   {!carRows.length && <div className="rounded-xl border border-zinc-200 bg-white px-4 py-8 text-center text-[13px] text-zinc-500">Žádné vozidlo neodpovídá hledání nebo filtrům.</div>}
                 </div>
               ) : (
@@ -2048,7 +2058,7 @@ function App() {
         {page === "dc" && tab === "time" && (
           <>
             <span className="h-6 w-px bg-zinc-200" />
-            <Segmented label="Rozsah" value={range} onChange={setRange} options={[{ value: "day", label: "Den" }, { value: "week", label: "Týden" }, { value: "month", label: "Měsíc" }, { value: "year", label: "Rok" }]} />
+            <div className="opacity-75 transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100"><Segmented label="Rozsah" value={range} onChange={setRange} options={[{ value: "day", label: "Den" }, { value: "week", label: "Týden" }, { value: "month", label: "Měsíc" }, { value: "year", label: "Rok" }]} /></div>
           </>
         )}
         <div className="ml-auto flex items-center gap-3">
@@ -2077,6 +2087,10 @@ function App() {
 
       <div className="flex min-h-0 flex-1">
         {dd && <FilterPanel open={filtersOpen} setOpen={setFiltersOpen} F={F} setF={setF} sort={sort} setSort={setSort} depot={activeDepot} />}
+        {page === "dc" && dd && tab === "time" && <button type="button" onClick={() => openNew({})} title="Nový záznam nepřítomnosti" aria-label="Nový záznam nepřítomnosti"
+                  className="fixed bottom-6 right-6 z-30 inline-flex h-14 w-14 items-center justify-center rounded-full bg-zinc-900 text-white shadow-[0_8px_24px_rgba(0,0,0,.25)] transition-transform hover:scale-105 hover:bg-black active:scale-95">
+                  <Icon name="plus" size={26} />
+                </button>}
         <main className="scroll-thin min-w-0 flex-1 overflow-y-auto p-4">
           {page === "dc" && dd && (
             <div className="space-y-4">
@@ -2086,10 +2100,6 @@ function App() {
                   { value: "crew", label: "Posádky vozidel", icon: "truck", n: carRows.length },
                   { value: "time", label: "Rozvrh nepřítomností", icon: "calendar-days" },
                 ]} />
-                <button type="button" onClick={() => openNew({})} title="Nový záznam nepřítomnosti"
-                  className="mb-1.5 inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-700 hover:border-zinc-900 hover:text-zinc-900">
-                  <Icon name="plus" size={16} />
-                </button>
                 {quick && <button type="button" onClick={() => setQuick("")} className="mb-2 inline-flex items-center gap-1 rounded-full bg-zinc-900 px-2.5 py-1 text-[12px] font-medium text-white">
                   {{ avail: "Vozidla k dispozici", out: "Nedostupná vozidla", nodriver: "Auta bez řidiče", ppl: "Lidé k dispozici", leave: "Dovolená a volno", sick: "Nemoc" }[quick]} <Icon name="close" size={12} />
                 </button>}
