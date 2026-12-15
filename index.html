@@ -95,6 +95,12 @@ const relDay = (s) => {
   return n === 0 ? "Dnes" : n === 1 ? "Zítra" : n === -1 ? "Včera" : null;
 };
 const at = (day, hh, mm = 0) => { const d = fromIso(day); d.setHours(hh, mm, 0, 0); return d.getTime(); };
+// Záznam „trvale“ = konec v roce 2100 (platí, dokud ho někdo nesmaže) – převzato z Vitalijovy verze.
+const PERM_DAY = "2100-01-01";
+const isPerm = (e) => new Date(e.end).getFullYear() >= 2100;
+// Konec záznamu po m měsících (nebo po dd dnech), včetně posledního dne.
+const addMonthsEnd = (s, m, dd) => { if (dd) return addDays(s, dd - 1); const d = fromIso(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + m); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return addDays(iso(d), -1); };
+const daysBetween = (a, b) => Math.round((fromIso(b) - fromIso(a)) / 864e5) + 1;
 const hm = (t) => { const d = new Date(t); return `${d.getHours()}:${pad(d.getMinutes())}`; };
 const nowHm = () => hm(Date.now());
 // pracovní den pro vyhodnocení dostupnosti (jako v původním návrhu)
@@ -331,15 +337,24 @@ function carStatus(S, depot, v, day, driverUse) {
 }
 function depotDay(S, depot, day) {
   const D = DATA[depot];
+  // auto, které ten den nejede (porucha, servis…), svou posádku nepotřebuje → její lidé jsou volní
+  const carOut = (v) => resStatus(S, depot, v.id, day).state === "out";
   const use = {};
-  D.vehicles.forEach((v) => { const c = crewOf(S, depot, v.spz); if (c.driver) use[c.driver] = (use[c.driver] || 0) + 1; });
+  D.vehicles.forEach((v) => { const c = crewOf(S, depot, v.spz); if (c.driver && !carOut(v)) use[c.driver] = (use[c.driver] || 0) + 1; });
   const cars = D.vehicles.map((v) => carStatus(S, depot, v, day, use));
   const ppl = D.people.map((p) => ({ p, st: resStatus(S, depot, p.id, day) }));
   const assigned = new Set();
-  D.vehicles.forEach((v) => { const c = crewOf(S, depot, v.spz); if (c.driver) assigned.add(c.driver); if (c.mate) assigned.add(c.mate); });
+  cars.forEach((c) => { if (c.cat === "out") return; if (c.crew.driver) assigned.add(c.crew.driver); if (c.crew.mate) assigned.add(c.crew.mate); });
   const freeDrivers = ppl.filter((x) => x.p.kind === "driver" && x.st.state !== "out" && !assigned.has(x.p.id)).map((x) => x.p);
   const conflicts = [];
   cars.forEach((c) => c.issues.forEach((i) => { if (i.type !== "double") conflicts.push({ ...i, car: c }); }));
+  // řidič zůstal bez auta: jeho auto nejede, on je k dispozici a není na jiném autě
+  const needDriver = cars.filter((c) => c.cat === "nodriver");
+  cars.forEach((c) => {
+    if (c.cat !== "out" || !c.drv || !freeDrivers.includes(c.drv)) return;
+    if (!needDriver.length) return;   // není kam ho dát → není co řešit
+    conflicts.push({ type: "stranded", car: c, pid: c.drv.id, text: `${c.drv.full} zůstal bez auta`, targets: needDriver.filter((t) => c.drv.lic.includes(t.v.reqLic)) });
+  });
   Object.entries(use).filter(([, n]) => n > 1).forEach(([pid, n]) => {
     conflicts.push({ type: "double", pid, car: null, cars: cars.filter((c) => c.crew.driver === pid && c.cat !== "out"), text: `${D.byId[pid].full} je u ${n} aut` });
   });
@@ -1359,7 +1374,7 @@ function Timeline({ rows, scope, setScope, onlyRec, setOnlyRec, range, day, S, d
                           title={`${R.label}${e.note ? " · " + e.note : ""}`}
                           className={cx("absolute top-1.5 bottom-1.5 flex items-center overflow-hidden rounded-md border px-1.5 text-[11.5px] font-medium hover:brightness-95", TONE[R.tone])}
                           style={{ left: l + "%", width: `max(6px, ${r - l}%)` }}>
-                          <span className="truncate">{R.label}{range === "day" && e.end - e.start < DAY_MS ? ` ${hm(e.start)}–${hm(e.end)}` : ""}</span>
+                          <span className="truncate">{R.label}{isPerm(e) ? " · trvale" : range === "day" && e.end - e.start < DAY_MS ? ` ${hm(e.start)}–${hm(e.end)}` : ""}</span>
                         </button>
                       );
                     })}
@@ -1391,11 +1406,22 @@ function ConflictsMenu({ dd, onAssign, onShow, onDropDouble, open, setOpen, ct }
           <div className="px-2 pb-2 pt-1 text-[13px] font-semibold">Konflikty</div>
           <div className="scroll-thin max-h-[60vh] space-y-2 overflow-y-auto">
             {dd.conflicts.map((k, i) => (
-              <div key={i} className="rounded-lg bg-red-50 p-3 text-[13px] text-red-900">
+              <div key={i} className={cx("rounded-lg p-3 text-[13px]", k.type === "stranded" ? "bg-amber-50 text-amber-950" : "bg-red-50 text-red-900")}>
                 <div className="flex items-start gap-2">
-                  <Icon name="circle-warning" size={16} className="mt-0.5 text-red-600" />
+                  <Icon name={k.type === "stranded" ? "users" : "circle-warning"} size={16} className={cx("mt-0.5", k.type === "stranded" ? "text-amber-600" : "text-red-600")} />
                   <div className="min-w-0 flex-1">
-                    {k.type === "double" ? (
+                    {k.type === "stranded" ? (
+                      <>
+                        <div className="font-semibold">{k.text}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[12px] text-amber-900">
+                          Jeho auto <Plate spz={k.car.v.spz} country={k.car.v.country} size="sm" /> nejede ({REASON[k.car.vs.ev.reason].label.toLowerCase()}). Je volný – může jet s autem bez řidiče:
+                        </div>
+                        {!ct && <div className="mt-2 flex flex-wrap gap-1.5">
+                          {k.targets.map((t) => <Btn key={t.v.spz} size="sm" variant="outline" onClick={() => onAssign(t.v.spz, k.pid)}>Dát na {t.v.spz}</Btn>)}
+                          {!k.targets.length && <span className="text-[12px]">Na žádné auto bez řidiče nemá ŘP.</span>}
+                        </div>}
+                      </>
+                    ) : k.type === "double" ? (
                       <>
                         <div className="font-semibold">{k.text}</div>
                         <div className="mt-0.5 text-[12px] text-red-800">Jeden řidič nemůže řídit dvě auta naráz. Nech ho jen u jednoho.</div>
@@ -1466,6 +1492,8 @@ function RecordDialog({ init, depot, onSave, onDelete, onClose }) {
   const [tTo, setTTo] = useState(init.to || "12:00");
   const [note, setNote] = useState(init.note || "");
   const [confirmDel, setConfirmDel] = useState(false);
+  const [perm, setPerm] = useState(!!init.perm);
+  const [adv, setAdv] = useState(!!init.perm);   // „Pokročilé možnosti“ rozbalené
   const kind = r0 ? r0.kind : null;
   useEffect(() => { if (kind && reason && !REASON[reason].kinds.includes(kind)) setReason(""); }, [kind]);
   const parsed = parseQuery(q);
@@ -1475,11 +1503,11 @@ function RecordDialog({ init, depot, onSave, onDelete, onClose }) {
   useEffect(() => setHi(0), [q]);
   useEffect(() => { const el = listRef.current && listRef.current.querySelector(`[data-i="${hi}"]`); el && el.scrollIntoView({ block: "nearest" }); }, [hi]);
   const GROUP = { driver: "Řidiči", mate: "Závozníci", vehicle: "Vozidla" };
-  const err = !res ? "Vyber, koho nebo co se záznam týká." : !reason ? "Vyber důvod." : part ? (tTo <= tFrom ? "Konec musí být po začátku." : "") : to < from ? "Konec nesmí být před začátkem." : "";
+  const err = !res ? "Vyber, koho nebo co se záznam týká." : !reason ? "Vyber důvod." : part ? (tTo <= tFrom ? "Konec musí být po začátku." : "") : !perm && to < from ? "Konec nesmí být před začátkem." : "";
   const save = () => {
     if (err) return;
     const start = part ? at(from, +tFrom.slice(0, 2), +tFrom.slice(3)) : at(from, 0);
-    const end = part ? at(from, +tTo.slice(0, 2), +tTo.slice(3)) : at(addDays(to, 1), 0);
+    const end = part ? at(from, +tTo.slice(0, 2), +tTo.slice(3)) : at(perm ? PERM_DAY : addDays(to, 1), 0);
     onSave({ id: init.id, depot, res, reason, start, end, note });
   };
   return (
@@ -1551,7 +1579,31 @@ function RecordDialog({ init, depot, onSave, onDelete, onClose }) {
           ) : (
             <div className="grid grid-cols-2 gap-2">
               <Field label="Od"><input type="date" value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); }} className={inputCls} /></Field>
-              <Field label="Do (včetně)"><input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className={inputCls} /></Field>
+              <Field label="Do (včetně)"><input type="date" value={perm ? "" : to} min={from} disabled={perm} onChange={(e) => setTo(e.target.value)} className={cx(inputCls, perm && "bg-zinc-100 text-zinc-400")} /></Field>
+            </div>
+          )}
+          {!part && (
+            <div className="mt-2">
+              <button type="button" onClick={() => setAdv(!adv)} aria-expanded={adv}
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-zinc-600 hover:text-zinc-900">
+                <Icon name={adv ? "chevron-down" : "chevron-right"} size={15} /> Pokročilé možnosti
+                {!adv && perm && <span className="ml-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white">Trvale</span>}
+              </button>
+              {adv && (
+                <div className="mt-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-0.5 text-[12px] text-zinc-500">Na dobu:</span>
+                    {[["1 týden", 0, 7], ["1 měsíc", 1, 0], ["2 měsíce", 2, 0], ["3 měsíce", 3, 0], ["6 měsíců", 6, 0]].map(([l, m, d]) => {
+                      const end = addMonthsEnd(from, m, d);
+                      return <Chip key={l} on={!perm && to === end} onClick={() => { setPerm(false); setTo(end); }}>{l}</Chip>;
+                    })}
+                    <Chip on={perm} onClick={() => setPerm(!perm)}>Trvale</Chip>
+                  </div>
+                  <div className="mt-1.5 text-[12px] text-zinc-500">
+                    {perm ? "Platí bez konce, dokud záznam nesmažeš." : from === to ? `Platí jen ${fmtDay(from)}` : `Platí do ${fmtDay(to)} ${fromIso(to).getFullYear()} (${daysBetween(from, to)} dní), pak samo skončí.`}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1703,7 +1755,7 @@ function DetailDrawer({ res, depot, S, day, onClose, onOpen, onNew, onEdit }) {
               <button key={e.id} type="button" onClick={() => onEdit(e)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-zinc-50">
                 <Dot tone={TONE_DOT[REASON[e.reason].tone]} />
                 <span className="font-medium">{REASON[e.reason].label}</span>
-                <span className="text-zinc-500">{e.end - e.start < DAY_MS && iso(new Date(e.start)) === iso(new Date(e.end - 1)) ? `${fmtDay(iso(new Date(e.start)))} ${hm(e.start)}–${hm(e.end)}` : `${fmtDay(iso(new Date(e.start)))} – ${fmtDay(iso(new Date(e.end - 1)))}`}</span>
+                <span className="text-zinc-500">{e.end - e.start < DAY_MS && iso(new Date(e.start)) === iso(new Date(e.end - 1)) ? `${fmtDay(iso(new Date(e.start)))} ${hm(e.start)}–${hm(e.end)}` : `${fmtDay(iso(new Date(e.start)))} – ${isPerm(e) ? "trvale" : fmtDay(iso(new Date(e.end - 1)))}`}</span>
                 <span className="ml-auto truncate text-[12px] text-zinc-400">{e.note}</span>
               </button>
             ))}
@@ -1879,7 +1931,7 @@ function MobileAvailability({ rows, S, depot, day, showOut, onOpen, onEdit }) {
   const D = DATA[depot];
   const st = rows.map((r) => ({ r, s: resStatus(S, depot, r.id, day) }));
   const list = st.filter((x) => (x.s.state === "out") === showOut);
-  const span = (e) => { const a = iso(new Date(e.start)), b = iso(new Date(e.end - 1)); return a === b ? fmtDay(a) : `${fmtDay(a)} – ${fmtDay(b)}`; };
+  const span = (e) => { const a = iso(new Date(e.start)), b = iso(new Date(e.end - 1)); return a === b ? fmtDay(a) : `${fmtDay(a)} – ${isPerm(e) ? "trvale" : fmtDay(b)}`; };
   if (!list.length) return <div className="rounded-xl border border-zinc-200 bg-white px-4 py-8 text-center text-[13px] text-zinc-500">{showOut ? "Nikdo nechybí." : "Nikdo není k dispozici."}</div>;
   return (
     <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white">
@@ -1910,7 +1962,7 @@ function MobileAgenda({ rows, S, depot, day, range, onEdit, onOpen, avail }) {
   const evs = S.events.filter((e) => e.depot === depot && ids.has(e.res) && e.start < t1 && e.end > t0).sort((x, y) => x.start - y.start);
   const D = DATA[depot];
   const d1 = (e) => iso(new Date(e.start)), d2 = (e) => iso(new Date(e.end - 1));
-  const when = (e) => (d1(e) === d2(e) && new Date(e.start).getHours() !== 0) ? `${fmtDay(d1(e))} ${hm(e.start)}–${hm(e.end)}` : d1(e) === d2(e) ? fmtDay(d1(e)) : `${fmtDay(d1(e))} – ${fmtDay(d2(e))}`;
+  const when = (e) => (d1(e) === d2(e) && new Date(e.start).getHours() !== 0) ? `${fmtDay(d1(e))} ${hm(e.start)}–${hm(e.end)}` : d1(e) === d2(e) ? fmtDay(d1(e)) : `${fmtDay(d1(e))} – ${isPerm(e) ? "trvale" : fmtDay(d2(e))}`;
   if (avail) {
     const d0 = at(day, 0), d9 = at(addDays(day, 1), 0);
     const ppl = rows.filter((r) => r.kind !== "vehicle");
@@ -2122,9 +2174,9 @@ function App() {
   const delRec = (id) => { setS((s) => ({ ...s, events: s.events.filter((x) => x.id !== id) })); setRec(null); setToast("Záznam smazán"); };
   const openNew = (init) => setRec({ day, ...init });
   const openEdit = (e) => {
-    const sd = iso(new Date(e.start)), ed = iso(new Date(e.end - 1));
+    const perm = isPerm(e), sd = iso(new Date(e.start)), ed = perm ? sd : iso(new Date(e.end - 1));
     const part = e.end - e.start < DAY_MS && sd === ed && !(new Date(e.start).getHours() === 0 && new Date(e.end).getHours() === 0);
-    setRec({ id: e.id, res: e.res, reason: e.reason, note: e.note, fromDay: sd, toDay: ed, day: sd, part, from: part ? `${pad(new Date(e.start).getHours())}:${pad(new Date(e.start).getMinutes())}` : undefined, to: part ? `${pad(new Date(e.end).getHours())}:${pad(new Date(e.end).getMinutes())}` : undefined });
+    setRec({ id: e.id, res: e.res, reason: e.reason, note: e.note, fromDay: sd, toDay: ed, day: sd, part, perm, from: part ? `${pad(new Date(e.start).getHours())}:${pad(new Date(e.start).getMinutes())}` : undefined, to: part ? `${pad(new Date(e.end).getHours())}:${pad(new Date(e.end).getMinutes())}` : undefined });
   };
   const showRow = (spz) => { setTab("crew"); setQuick(""); setConflOpen(false); setFlash(spz); setTimeout(() => { const el = document.getElementById("row-" + spz); el && el.scrollIntoView({ block: "center", behavior: "smooth" }); }, 50); };
   const report = () => { setS((s) => ({ ...s, reports: { ...s.reports, [depot + "|" + day]: { at: Date.now(), by: "DC", count: dd.counts.goes } } })); setDlg(""); setToast(`Nahlášeno ${dd.counts.goes} aut`); };
