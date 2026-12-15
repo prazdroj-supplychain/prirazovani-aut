@@ -100,6 +100,9 @@ const PERM_DAY = "2100-01-01";
 const isPerm = (e) => new Date(e.end).getFullYear() >= 2100;
 // Konec záznamu po m měsících (nebo po dd dnech), včetně posledního dne.
 const addMonthsEnd = (s, m, dd) => { if (dd) return addDays(s, dd - 1); const d = fromIso(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + m); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return addDays(iso(d), -1); };
+// posun o n měsíců (pro šipky v rozsahu Měsíc / Rok) a číslo týdne podle ISO – z Vitalijovy verze
+const addMonths = (s, n) => { const d = fromIso(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return iso(d); };
+const isoWeek = (s) => { const d = fromIso(s); d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7)); const y1 = new Date(d.getFullYear(), 0, 4); return 1 + Math.round(((d - y1) / 864e5 - 3 + ((y1.getDay() + 6) % 7)) / 7); };
 const daysBetween = (a, b) => Math.round((fromIso(b) - fromIso(a)) / 864e5) + 1;
 const hm = (t) => { const d = new Date(t); return `${d.getHours()}:${pad(d.getMinutes())}`; };
 const nowHm = () => hm(Date.now());
@@ -655,16 +658,26 @@ function DateControl({ day, setDay, range = "day" }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => { const h = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); }; window.addEventListener("mousedown", h); return () => window.removeEventListener("mousedown", h); }, []);
-  const rel = relDay(day);
+  const rel = range === "day" ? relDay(day) : "";
+  // šipky a popis data se řídí zvoleným rozsahem (Den / Týden / Měsíc / Rok)
+  const step = (n) => setDay(range === "week" ? addDays(day, 7 * n) : range === "month" ? addMonths(day, n) : range === "year" ? addMonths(day, 12 * n) : addDays(day, n));
+  const unit = { day: ["Předchozí den", "Následující den"], week: ["Předchozí týden", "Následující týden"], month: ["Předchozí měsíc", "Následující měsíc"], year: ["Předchozí rok", "Následující rok"] }[range] || ["Předchozí den", "Následující den"];
+  const [rs, re] = rangeSpan(day, range), last = addDays(re, -1), a = fromIso(rs), b = fromIso(last);
+  const label = range === "week"
+    ? (a.getMonth() === b.getMonth() ? `${a.getDate()}.–${b.getDate()}. ${b.getMonth() + 1}. ${b.getFullYear()}` : `${a.getDate()}. ${a.getMonth() + 1}. – ${b.getDate()}. ${b.getMonth() + 1}. ${b.getFullYear()}`)
+    : range === "month" ? `${MONTHS[a.getMonth()]} ${a.getFullYear()}`
+    : range === "year" ? `${a.getFullYear()}`
+    : `${fmtDay(day)} ${fromIso(day).getFullYear()}`;
+  const badge = range === "week" ? `${isoWeek(rs)}. týden` : rel;
   return (
     <div className="flex items-center">
-      <Btn size="iconSm" variant="ghost" onClick={() => setDay(addDays(day, -1))} aria-label="Předchozí den"><Icon name="chevron-left" /></Btn>
+      <Btn size="iconSm" variant="ghost" onClick={() => step(-1)} aria-label={unit[0]} title={unit[0]}><Icon name="chevron-left" /></Btn>
       <div className="relative" ref={ref}>
         <button type="button" onClick={() => setOpen(!open)} title="Vybrat datum"
-          className="inline-flex h-8 min-w-[176px] items-center justify-center gap-2 rounded-md px-2 text-[13px] font-semibold hover:bg-zinc-100">
+          className="inline-flex h-8 min-w-[176px] items-center justify-center gap-2 whitespace-nowrap rounded-md px-2 text-[13px] font-semibold hover:bg-zinc-100">
           <Icon name="calendar" size={15} className="text-zinc-500" />
-          {fmtDay(day)} {fromIso(day).getFullYear()}
-          {rel && <span className={cx("rounded px-1.5 py-0.5 text-[11px] font-medium", rel === "Zítra" ? "bg-brand-soft text-brand-ink" : "bg-zinc-100 text-zinc-600")}>{rel}</span>}
+          {label}
+          {badge && <span className={cx("rounded px-1.5 py-0.5 text-[11px] font-medium", badge === "Zítra" ? "bg-brand-soft text-brand-ink" : "bg-zinc-100 text-zinc-600")}>{badge}</span>}
         </button>
         {open && (
           <div className="anim-pop fixed inset-x-2 top-28 z-40 rounded-xl border border-zinc-200 bg-white p-3 shadow-2xl sm:absolute sm:inset-x-auto sm:left-1/2 sm:top-full sm:mt-1 sm:w-[300px] sm:-translate-x-1/2">
@@ -672,7 +685,7 @@ function DateControl({ day, setDay, range = "day" }) {
           </div>
         )}
       </div>
-      <Btn size="iconSm" variant="ghost" onClick={() => setDay(addDays(day, 1))} aria-label="Následující den"><Icon name="chevron-right" /></Btn>
+      <Btn size="iconSm" variant="ghost" onClick={() => step(1)} aria-label={unit[1]} title={unit[1]}><Icon name="chevron-right" /></Btn>
     </div>
   );
 }
